@@ -4,7 +4,15 @@
     expenses: [],
     habits: [],
     habitLogs: [],
-    settings: { currency: "$", monthly_budget: "1200", theme: "dark" },
+    screentimeLogs: [],
+    screentimeColors: {
+      Productive: "#10b981",
+      Learning: "#6366f1",
+      Entertainment: "#f59e0b",
+      Social: "#ec4899",
+      Communication: "#06b6d4",
+    },
+    settings: { currency: "$", monthly_budget: "1200", screentime_goal_minutes: "240", theme: "dark" },
     activeTab: "overview",
     selectedHabitColor: "#6366f1",
   };
@@ -40,6 +48,14 @@
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })}`;
+  }
+
+  function fmtDuration(mins) {
+    const m = Math.max(0, Math.round(Number(mins || 0)));
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    if (h === 0) return `${rem}m`;
+    return `${h}h ${String(rem).padStart(2, "0")}m`;
   }
 
   function escapeHtml(str) {
@@ -100,6 +116,10 @@
     state.expenses = data.expenses || [];
     state.habits = data.habits || [];
     state.habitLogs = data.habit_logs || [];
+    state.screentimeLogs = data.screentime_logs || [];
+    if (data.screentime_colors) {
+      state.screentimeColors = data.screentime_colors;
+    }
     state.settings = { ...state.settings, ...(data.settings || {}) };
     applyTheme(state.settings.theme || "dark");
     renderAll();
@@ -149,21 +169,22 @@
   }
 
   /* ---------- SVG CHARTS ---------- */
-  function renderBarChart(container, points, { color = "#6366f1", isPercent = false } = {}) {
+  function renderBarChart(container, points, { color = "#6366f1", isPercent = false, isDuration = false, goalValue = 0 } = {}) {
     if (!points.length) {
       container.innerHTML = `<div class="empty-state">No data to chart yet.</div>`;
       return;
     }
     const width = 560;
     const height = 210;
-    const padL = 42;
+    const padL = 44;
     const padR = 12;
     const padT = 16;
     const padB = 28;
     const chartW = width - padL - padR;
     const chartH = height - padT - padB;
 
-    const maxVal = isPercent ? 100 : Math.max(10, ...points.map((p) => p.value)) * 1.15;
+    const peak = Math.max(goalValue || 0, ...points.map((p) => p.value));
+    const maxVal = isPercent ? 100 : Math.max(10, peak) * 1.15;
     const step = chartW / points.length;
     const barW = Math.max(6, Math.min(24, step * 0.62));
 
@@ -172,11 +193,20 @@
       const ratio = i / 4;
       const y = padT + chartH * (1 - ratio);
       const val = maxVal * ratio;
-      const label = isPercent ? `${Math.round(val)}%` : `${state.settings.currency}${Math.round(val)}`;
+      let label;
+      if (isPercent) label = `${Math.round(val)}%`;
+      else if (isDuration) label = `${(val / 60).toFixed(1)}h`;
+      else label = `${state.settings.currency}${Math.round(val)}`;
       gridSvg += `
         <line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" stroke="currentColor" stroke-opacity="0.1" />
         <text x="${padL - 6}" y="${y + 4}" text-anchor="end" fill="currentColor" fill-opacity="0.55" font-size="10">${escapeHtml(label)}</text>
       `;
+    }
+
+    let goalSvg = "";
+    if (goalValue > 0 && goalValue <= maxVal) {
+      const gy = padT + chartH * (1 - goalValue / maxVal);
+      goalSvg = `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${width - padR}" y2="${gy.toFixed(1)}" stroke="#f59e0b" stroke-dasharray="5 4" stroke-width="1.5" />`;
     }
 
     let barsSvg = "";
@@ -186,10 +216,11 @@
       const x = padL + idx * step + (step - barW) / 2;
       const y = padT + chartH - h;
       const opacity = p.value === 0 ? 0.16 : 0.92;
+      const fillColor = goalValue > 0 && p.value > goalValue ? "#ef4444" : color;
       barsSvg += `
         <rect class="chart-bar" data-idx="${idx}" x="${x.toFixed(1)}" y="${y.toFixed(1)}"
           width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4"
-          fill="${color}" fill-opacity="${opacity}" style="cursor:pointer;transition:opacity .15s" />
+          fill="${fillColor}" fill-opacity="${opacity}" style="cursor:pointer;transition:opacity .15s" />
       `;
       if (idx % labelEvery === 0 || idx === points.length - 1) {
         barsSvg += `
@@ -199,27 +230,21 @@
       }
     });
 
-    container.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${gridSvg}${barsSvg}</svg>`;
+    container.innerHTML = `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${gridSvg}${goalSvg}${barsSvg}</svg>`;
     container.querySelectorAll(".chart-bar").forEach((bar) => {
       const p = points[Number(bar.dataset.idx)];
-      const formatted = isPercent ? `${Math.round(p.value)}% completed` : fmtMoney(p.value);
+      let formatted;
+      if (isPercent) formatted = `${Math.round(p.value)}% completed`;
+      else if (isDuration) formatted = fmtDuration(p.value);
+      else formatted = fmtMoney(p.value);
       bindTooltip(bar, `<strong>${escapeHtml(p.label)}</strong><br>${escapeHtml(formatted)}`);
     });
   }
 
-  function renderCategoryDonut(container, monthExpenses) {
-    const totals = new Map();
-    for (const exp of monthExpenses) {
-      const key = exp.category_name || "Uncategorized";
-      const prev = totals.get(key) || { name: key, color: exp.category_color || "#64748b", total: 0 };
-      prev.total += Number(exp.amount || 0);
-      totals.set(key, prev);
-    }
-    const items = Array.from(totals.values()).sort((a, b) => b.total - a.total);
+  function renderDonutChart(container, items, { centerSub, formatVal, emptyText }) {
     const grandTotal = items.reduce((s, x) => s + x.total, 0);
-
     if (!grandTotal) {
-      container.innerHTML = `<div class="empty-state" style="width:100%">No expenses logged this month yet.</div>`;
+      container.innerHTML = `<div class="empty-state" style="width:100%">${escapeHtml(emptyText)}</div>`;
       return;
     }
 
@@ -248,7 +273,7 @@
               <span class="dot" style="background:${escapeHtml(item.color)}"></span>
               <span>${escapeHtml(item.name)}</span>
             </div>
-            <span class="legend-val">${fmtMoney(item.total)} (${pct}%)</span>
+            <span class="legend-val">${formatVal(item.total)} (${pct}%)</span>
           </div>
         `;
       })
@@ -258,8 +283,8 @@
       <div class="donut-svg-wrap">
         <svg width="170" height="170" viewBox="0 0 170 170">${slices}</svg>
         <div class="donut-center">
-          <strong>${fmtMoney(grandTotal)}</strong>
-          <span>This Month</span>
+          <strong>${formatVal(grandTotal)}</strong>
+          <span>${escapeHtml(centerSub)}</span>
         </div>
       </div>
       <div class="donut-legend">${legend}</div>
@@ -268,7 +293,23 @@
     container.querySelectorAll(".donut-slice").forEach((el) => {
       const item = items[Number(el.dataset.idx)];
       const pct = Math.round((item.total / grandTotal) * 100);
-      bindTooltip(el, `<strong>${escapeHtml(item.name)}</strong><br>${fmtMoney(item.total)} (${pct}%)`);
+      bindTooltip(el, `<strong>${escapeHtml(item.name)}</strong><br>${formatVal(item.total)} (${pct}%)`);
+    });
+  }
+
+  function renderCategoryDonut(container, monthExpenses) {
+    const totals = new Map();
+    for (const exp of monthExpenses) {
+      const key = exp.category_name || "Uncategorized";
+      const prev = totals.get(key) || { name: key, color: exp.category_color || "#64748b", total: 0 };
+      prev.total += Number(exp.amount || 0);
+      totals.set(key, prev);
+    }
+    const items = Array.from(totals.values()).sort((a, b) => b.total - a.total);
+    renderDonutChart(container, items, {
+      centerSub: "This Month",
+      formatVal: fmtMoney,
+      emptyText: "No expenses logged this month yet.",
     });
   }
 
@@ -278,6 +319,7 @@
     renderOverview();
     renderExpensesTab();
     renderHabitsTab();
+    renderScreentimeTab();
   }
 
   function populateSelects() {
@@ -313,6 +355,12 @@
     const topStreak = streaks.reduce((m, s) => Math.max(m, s.current), 0);
     const doneTodayCount = streaks.filter((s) => s.doneToday).length;
 
+    const stGoal = Math.max(1, Number(state.settings.screentime_goal_minutes || 240));
+    const todayStLogs = state.screentimeLogs.filter((l) => l.date === today);
+    const todayStMins = todayStLogs.reduce((s, l) => s + Number(l.minutes || 0), 0);
+    const stPct = Math.min(100, Math.round((todayStMins / stGoal) * 100));
+    const overSt = todayStMins > stGoal;
+
     $("#overview-kpis").innerHTML = `
       <div class="kpi-card">
         <span class="kpi-label">Today’s Spend</span>
@@ -334,6 +382,12 @@
         <span class="kpi-label">Today’s Habits</span>
         <span class="kpi-value">${doneTodayCount} / ${state.habits.length}</span>
         <span class="kpi-meta">${state.habits.length && doneTodayCount === state.habits.length ? "All goals complete!" : "Tap below to check in"}</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Today’s Screentime</span>
+        <span class="kpi-value">${fmtDuration(todayStMins)}</span>
+        <span class="kpi-meta">${stPct}% of ${fmtDuration(stGoal)} daily limit</span>
+        <div class="progress-track"><div class="progress-fill ${overSt ? "over" : ""}" style="width:${stPct}%"></div></div>
       </div>
     `;
 
@@ -381,7 +435,7 @@
 
     const recentWrap = $("#overview-recent-expenses");
     if (!state.expenses.length) {
-      recentWrap.innerHTML = `<div class="empty-state">No expenses logged yet. Click "+ Log Expense" to add your first entry.</div>`;
+      recentWrap.innerHTML = `<div class="empty-state">No expenses logged yet. Click "+ Expense" to add your first entry.</div>`;
     } else {
       recentWrap.innerHTML = state.expenses
         .slice(0, 5)
@@ -399,6 +453,32 @@
           </div>
         `
         )
+        .join("");
+    }
+
+    const stSummaryWrap = $("#overview-screentime-summary");
+    if (!todayStLogs.length) {
+      stSummaryWrap.innerHTML = `<div class="empty-state" style="grid-column:1/-1">No screentime logged today. Click "+ Screentime" to record your first session.</div>`;
+    } else {
+      const byCat = new Map();
+      for (const l of todayStLogs) {
+        byCat.set(l.category, (byCat.get(l.category) || 0) + Number(l.minutes || 0));
+      }
+      stSummaryWrap.innerHTML = Array.from(byCat.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([cat, mins]) => {
+          const color = state.screentimeColors[cat] || "#6366f1";
+          const pct = todayStMins ? Math.round((mins / todayStMins) * 100) : 0;
+          return `
+            <div class="screentime-pill-card">
+              <div class="screentime-pill-top">
+                <span><span class="dot" style="display:inline-block;margin-right:6px;background:${escapeHtml(color)}"></span>${escapeHtml(cat)}</span>
+                <span>${pct}%</span>
+              </div>
+              <div class="screentime-pill-val">${fmtDuration(mins)}</div>
+            </div>
+          `;
+        })
         .join("");
     }
   }
@@ -583,13 +663,157 @@
     renderBarChart($("#habits-rate-chart"), ratePts, { color: "#10b981", isPercent: true });
   }
 
+  function renderScreentimeTab() {
+    const today = toISODate();
+    const stGoal = Math.max(1, Number(state.settings.screentime_goal_minutes || 240));
+    $("#screentime-goal-pill").textContent = `Limit: ${fmtDuration(stGoal)}/day`;
+
+    const todayMins = state.screentimeLogs
+      .filter((l) => l.date === today)
+      .reduce((s, l) => s + Number(l.minutes || 0), 0);
+    const todayPct = Math.min(100, Math.round((todayMins / stGoal) * 100));
+    const overToday = todayMins > stGoal;
+
+    const last7Cutoff = shiftISO(today, -6);
+    const logs7 = state.screentimeLogs.filter((l) => l.date >= last7Cutoff);
+    const total7Mins = logs7.reduce((s, l) => s + Number(l.minutes || 0), 0);
+    const avg7Mins = Math.round(total7Mins / 7);
+
+    const prod7Mins = logs7
+      .filter((l) => l.category === "Productive" || l.category === "Learning")
+      .reduce((s, l) => s + Number(l.minutes || 0), 0);
+    const prodPct = total7Mins ? Math.round((prod7Mins / total7Mins) * 100) : 0;
+
+    const appTotals = new Map();
+    for (const l of logs7) {
+      appTotals.set(l.app_name, (appTotals.get(l.app_name) || 0) + Number(l.minutes || 0));
+    }
+    const topAppEntry = Array.from(appTotals.entries()).sort((a, b) => b[1] - a[1])[0];
+
+    $("#screentime-kpis").innerHTML = `
+      <div class="kpi-card">
+        <span class="kpi-label">Today’s Screentime</span>
+        <span class="kpi-value">${fmtDuration(todayMins)}</span>
+        <span class="kpi-meta">${todayPct}% of ${fmtDuration(stGoal)} daily limit</span>
+        <div class="progress-track"><div class="progress-fill ${overToday ? "over" : ""}" style="width:${todayPct}%"></div></div>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">7-Day Daily Avg</span>
+        <span class="kpi-value">${fmtDuration(avg7Mins)}</span>
+        <span class="kpi-meta">${fmtDuration(total7Mins)} total this week</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Productive Focus</span>
+        <span class="kpi-value">${prodPct}%</span>
+        <span class="kpi-meta">${fmtDuration(prod7Mins)} Productive &amp; Learning</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Top App (7d)</span>
+        <span class="kpi-value" style="font-size:1.3rem">${escapeHtml(topAppEntry ? topAppEntry[0] : "—")}</span>
+        <span class="kpi-meta">${topAppEntry ? `${fmtDuration(topAppEntry[1])} logged` : "No recent logs"}</span>
+      </div>
+    `;
+
+    // 14-day screentime bar chart
+    const pts14 = [];
+    for (let i = 13; i >= 0; i--) {
+      const iso = shiftISO(today, -i);
+      const mins = state.screentimeLogs
+        .filter((l) => l.date === iso)
+        .reduce((s, l) => s + Number(l.minutes || 0), 0);
+      pts14.push({ iso, label: shortLabel(iso), short: shortLabel(iso).split(" ")[1], value: mins });
+    }
+    renderBarChart($("#screentime-trend-chart"), pts14, {
+      color: "#8b5cf6",
+      isDuration: true,
+      goalValue: stGoal,
+    });
+
+    // 30-day category donut
+    const cutoff30 = shiftISO(today, -29);
+    const logs30 = state.screentimeLogs.filter((l) => l.date >= cutoff30);
+    const catMap = new Map();
+    for (const l of logs30) {
+      const prev = catMap.get(l.category) || {
+        name: l.category,
+        color: state.screentimeColors[l.category] || "#64748b",
+        total: 0,
+      };
+      prev.total += Number(l.minutes || 0);
+      catMap.set(l.category, prev);
+    }
+    renderDonutChart(
+      $("#screentime-donut-chart"),
+      Array.from(catMap.values()).sort((a, b) => b.total - a.total),
+      {
+        centerSub: "Last 30 Days",
+        formatVal: fmtDuration,
+        emptyText: "No screentime logs in the last 30 days.",
+      }
+    );
+
+    // Filtered logs table
+    const query = ($("#st-filter-search").value || "").trim().toLowerCase();
+    const catFilter = $("#st-filter-category").value;
+    const rangeFilter = $("#st-filter-range").value;
+
+    const filtered = state.screentimeLogs.filter((l) => {
+      if (catFilter !== "all" && l.category !== catFilter) return false;
+      if (query) {
+        const hay = `${l.app_name} ${l.notes} ${l.category}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      if (rangeFilter === "today") return l.date === today;
+      if (rangeFilter === "7") return l.date >= shiftISO(today, -6);
+      if (rangeFilter === "30") return l.date >= cutoff30;
+      return true;
+    });
+
+    const totalFilteredMins = filtered.reduce((s, l) => s + Number(l.minutes || 0), 0);
+    $("#screentime-count-sub").textContent = `${filtered.length} session${filtered.length === 1 ? "" : "s"} · Total ${fmtDuration(totalFilteredMins)}`;
+
+    const tbody = $("#screentime-table-body");
+    if (!filtered.length) {
+      tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state">No matching screentime sessions found.</div></td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filtered
+      .map((l) => {
+        const color = state.screentimeColors[l.category] || "#64748b";
+        return `
+          <tr>
+            <td>${shortLabel(l.date)}</td>
+            <td><strong>${escapeHtml(l.app_name)}</strong></td>
+            <td>
+              <span class="cat-badge">
+                <span class="dot" style="background:${escapeHtml(color)}"></span>
+                ${escapeHtml(l.category)}
+              </span>
+            </td>
+            <td class="row-meta">${escapeHtml(l.notes || "—")}</td>
+            <td class="num">${fmtDuration(l.minutes)}</td>
+            <td class="actions-col">
+              <button class="mini-btn" data-edit-st="${l.id}">Edit</button>
+              <button class="mini-btn del" data-del-st="${l.id}">Delete</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
   /* ---------- MODALS & ACTIONS ---------- */
   function openModal(id) {
-    $(`#${id}`).classList.add("open");
+    const el = $(`#${id}`);
+    el.classList.add("open");
+    el.setAttribute("aria-hidden", "false");
   }
 
   function closeModal(id) {
-    $(`#${id}`).classList.remove("open");
+    const el = $(`#${id}`);
+    el.classList.remove("open");
+    el.setAttribute("aria-hidden", "true");
   }
 
   function switchTab(tab) {
@@ -616,25 +840,51 @@
     openModal("modal-expense");
   }
 
+  function openScreentimeModal(entry = null) {
+    $("#st-id").value = entry ? entry.id : "";
+    $("#screentime-modal-title").textContent = entry ? "Edit Screentime" : "Log Screentime";
+    $("#st-submit-btn").textContent = entry ? "Update Screentime" : "Save Screentime";
+    $("#st-app").value = entry ? entry.app_name : "";
+    $("#st-minutes").value = entry ? entry.minutes : "45";
+    $("#st-date").value = entry ? entry.date : toISODate();
+    $("#st-category").value = entry ? entry.category : "Productive";
+    $("#st-notes").value = entry ? entry.notes : "";
+    openModal("modal-screentime");
+  }
+
   function bindEvents() {
     $$(".nav-tab").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
     $$("[data-jump]").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.jump)));
     $$(".modal-close").forEach((btn) => btn.addEventListener("click", () => closeModal(btn.dataset.close)));
     $$(".modal-backdrop").forEach((bd) => {
       bd.addEventListener("click", (e) => {
-        if (e.target === bd) bd.classList.remove("open");
+        if (e.target === bd) closeModal(bd.id);
       });
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        $$(".modal-backdrop.open").forEach((bd) => closeModal(bd.id));
+      }
     });
 
     $("#btn-open-expense").addEventListener("click", () => openExpenseModal());
     $("#btn-open-expense-2").addEventListener("click", () => openExpenseModal());
     $("#btn-open-habit").addEventListener("click", () => openModal("modal-habit"));
     $("#btn-open-habit-2").addEventListener("click", () => openModal("modal-habit"));
+    $("#btn-open-screentime").addEventListener("click", () => openScreentimeModal());
+    $("#btn-open-screentime-2").addEventListener("click", () => openScreentimeModal());
     $("#btn-open-category").addEventListener("click", () => openModal("modal-category"));
+
+    $("#st-presets").addEventListener("click", (e) => {
+      const chip = e.target.closest(".preset-chip");
+      if (!chip) return;
+      $("#st-minutes").value = chip.dataset.mins;
+    });
 
     $("#btn-open-settings").addEventListener("click", () => {
       $("#set-currency").value = state.settings.currency || "$";
       $("#set-budget").value = state.settings.monthly_budget || "1200";
+      $("#set-st-goal").value = state.settings.screentime_goal_minutes || "240";
       openModal("modal-settings");
     });
 
@@ -709,6 +959,27 @@
       }
     });
 
+    $("#form-screentime").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const id = $("#st-id").value;
+      const payload = {
+        app_name: $("#st-app").value.trim(),
+        minutes: Number($("#st-minutes").value),
+        date: $("#st-date").value,
+        category: $("#st-category").value,
+        notes: $("#st-notes").value.trim(),
+      };
+      if (id) {
+        await api(`/api/screentime/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+        showToast("Screentime updated");
+      } else {
+        await api("/api/screentime", { method: "POST", body: JSON.stringify(payload) });
+        showToast("Screentime logged");
+      }
+      closeModal("modal-screentime");
+      await loadData();
+    });
+
     $("#form-settings").addEventListener("submit", async (e) => {
       e.preventDefault();
       await api("/api/settings", {
@@ -716,6 +987,7 @@
         body: JSON.stringify({
           currency: $("#set-currency").value,
           monthly_budget: $("#set-budget").value,
+          screentime_goal_minutes: $("#set-st-goal").value,
         }),
       });
       closeModal("modal-settings");
@@ -727,6 +999,10 @@
     ["#filter-search", "#filter-category", "#filter-range"].forEach((sel) => {
       $(sel).addEventListener("input", renderExpensesTab);
       $(sel).addEventListener("change", renderExpensesTab);
+    });
+    ["#st-filter-search", "#st-filter-category", "#st-filter-range"].forEach((sel) => {
+      $(sel).addEventListener("input", renderScreentimeTab);
+      $(sel).addEventListener("change", renderScreentimeTab);
     });
 
     // Delegated clicks for edit/delete/toggle
@@ -767,7 +1043,43 @@
         await api(`/api/habits/${id}`, { method: "DELETE" });
         showToast("Habit deleted");
         await loadData();
+        return;
       }
+
+      const editSt = e.target.closest("[data-edit-st]");
+      if (editSt) {
+        const id = Number(editSt.dataset.editSt);
+        const entry = state.screentimeLogs.find((x) => x.id === id);
+        if (entry) openScreentimeModal(entry);
+        return;
+      }
+
+      const delSt = e.target.closest("[data-del-st]");
+      if (delSt) {
+        const id = Number(delSt.dataset.delSt);
+        await api(`/api/screentime/${id}`, { method: "DELETE" });
+        showToast("Screentime entry deleted");
+        await loadData();
+      }
+    });
+
+    $("#btn-export-screentime-csv").addEventListener("click", () => {
+      const rows = [["Date", "App", "Category", "Minutes", "Notes"]];
+      for (const l of state.screentimeLogs) {
+        rows.push([
+          l.date,
+          `"${String(l.app_name).replace(/"/g, '""')}"`,
+          `"${String(l.category).replace(/"/g, '""')}"`,
+          l.minutes,
+          `"${String(l.notes || "").replace(/"/g, '""')}"`,
+        ]);
+      }
+      const blob = new Blob([rows.map((r) => r.join(",")).join("\n")], { type: "text/csv" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `pulse-screentime-${toISODate()}.csv`;
+      a.click();
+      showToast("Screentime CSV exported");
     });
 
     // Export & Reset

@@ -24,6 +24,14 @@ DEFAULT_CATEGORIES = [
     ("Shopping & Fun", "sparkles", "#ec4899", 220.0),
 ]
 
+SCREENTIME_COLORS = {
+    "Productive": "#10b981",
+    "Learning": "#6366f1",
+    "Entertainment": "#f59e0b",
+    "Social": "#ec4899",
+    "Communication": "#06b6d4",
+}
+
 
 def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
@@ -72,6 +80,16 @@ def init_db() -> None:
                 UNIQUE(habit_id, date)
             );
 
+            CREATE TABLE IF NOT EXISTS screentime_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                app_name TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'Productive',
+                minutes INTEGER NOT NULL CHECK(minutes > 0),
+                date TEXT NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -83,6 +101,46 @@ def init_db() -> None:
         if not seeded:
             seed_demo_data(conn)
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('seeded', '1')")
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('screentime_seeded', '1')")
+        else:
+            st_seeded = conn.execute("SELECT value FROM settings WHERE key = 'screentime_seeded'").fetchone()
+            if not st_seeded:
+                seed_demo_screentime(conn)
+                conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('screentime_goal_minutes', '240')")
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('screentime_seeded', '1')")
+
+
+def seed_demo_screentime(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM screentime_logs")
+    today = date.today()
+    sample_screentime = [
+        ("VS Code / IDE", "Productive", 115, 0, "Backend & API coding"),
+        ("Video Lectures", "Learning", 55, 0, "System design module"),
+        ("YouTube", "Entertainment", 35, 0, "Tech talks & breaks"),
+        ("VS Code / IDE", "Productive", 140, 1, "Feature sprint"),
+        ("Docs & Research", "Learning", 45, 1, "SQLite & SVG docs"),
+        ("Instagram", "Social", 30, 1, "Evening scroll"),
+        ("Slack / Discord", "Communication", 25, 2, "Study group check-in"),
+        ("VS Code / IDE", "Productive", 130, 2, "Testing & cleanup"),
+        ("YouTube", "Entertainment", 50, 3, "Music & documentaries"),
+        ("LeetCode / Practice", "Learning", 75, 3, "Graph problems"),
+        ("VS Code / IDE", "Productive", 105, 4, "Weekend project"),
+        ("Social Media", "Social", 40, 5, "Catch-up"),
+        ("Online Course", "Learning", 90, 6, "Python deep dive"),
+        ("Netflix / Shows", "Entertainment", 80, 7, "Movie night"),
+        ("VS Code / IDE", "Productive", 125, 8, "Algorithm drills"),
+        ("Docs & Articles", "Learning", 50, 9, "Engineering blogs"),
+        ("Slack / Email", "Communication", 30, 10, "Messages & planning"),
+        ("VS Code / IDE", "Productive", 110, 11, "UI polish"),
+        ("YouTube", "Entertainment", 45, 12, "Evening unwind"),
+        ("Study Notes / Notion", "Learning", 65, 13, "Weekly review"),
+    ]
+    for app_name, category, minutes, days_ago, notes in sample_screentime:
+        d = (today - timedelta(days=days_ago)).isoformat()
+        conn.execute(
+            "INSERT INTO screentime_logs (app_name, category, minutes, date, notes) VALUES (?, ?, ?, ?, ?)",
+            (app_name, category, minutes, d, notes),
+        )
 
 
 def seed_demo_data(conn: sqlite3.Connection) -> None:
@@ -90,6 +148,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM habits")
     conn.execute("DELETE FROM expenses")
     conn.execute("DELETE FROM categories")
+    conn.execute("DELETE FROM screentime_logs")
 
     for name, icon, color, budget in DEFAULT_CATEGORIES:
         conn.execute(
@@ -153,9 +212,12 @@ def seed_demo_data(conn: sqlite3.Connection) -> None:
                 (hid, d, mins),
             )
 
+    seed_demo_screentime(conn)
+
     defaults = {
         "currency": "$",
         "monthly_budget": "1200",
+        "screentime_goal_minutes": "240",
         "theme": "dark",
     }
     for k, v in defaults.items():
@@ -186,6 +248,12 @@ def fetch_bootstrap(conn: sqlite3.Connection) -> dict[str, Any]:
             "SELECT * FROM habit_logs WHERE completed = 1 ORDER BY date DESC"
         ).fetchall()
     ]
+    screentime_logs = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM screentime_logs ORDER BY date DESC, id DESC"
+        ).fetchall()
+    ]
     settings = {
         row["key"]: row["value"]
         for row in conn.execute("SELECT key, value FROM settings").fetchall()
@@ -195,8 +263,21 @@ def fetch_bootstrap(conn: sqlite3.Connection) -> dict[str, Any]:
         "expenses": expenses,
         "habits": habits,
         "habit_logs": habit_logs,
+        "screentime_logs": screentime_logs,
+        "screentime_colors": SCREENTIME_COLORS,
         "settings": settings,
     }
+
+
+def parse_screentime_payload(body: dict[str, Any]) -> tuple[str, str, int, str, str]:
+    app_name = str(body.get("app_name", "")).strip()
+    category = str(body.get("category", "Productive")).strip() or "Productive"
+    minutes = int(body.get("minutes", 0))
+    log_date = str(body.get("date") or date.today().isoformat())
+    notes = str(body.get("notes", "")).strip()
+    if not app_name or minutes <= 0:
+        raise ValueError("Valid app name and positive minutes required")
+    return app_name, category, minutes, log_date, notes
 
 
 class TrackerHandler(SimpleHTTPRequestHandler):
@@ -323,6 +404,15 @@ class TrackerHandler(SimpleHTTPRequestHandler):
                         self._send_json({"completed": True, "date": log_date, "minutes": mins})
                     return
 
+                if parsed.path == "/api/screentime":
+                    app_name, category, minutes, log_date, notes = parse_screentime_payload(body)
+                    cur = conn.execute(
+                        "INSERT INTO screentime_logs (app_name, category, minutes, date, notes) VALUES (?, ?, ?, ?, ?)",
+                        (app_name, category, minutes, log_date, notes),
+                    )
+                    self._send_json({"id": cur.lastrowid}, HTTPStatus.CREATED)
+                    return
+
                 if parsed.path == "/api/reset":
                     mode = str(body.get("mode", "empty"))
                     if mode == "demo":
@@ -332,6 +422,7 @@ class TrackerHandler(SimpleHTTPRequestHandler):
                         conn.execute("DELETE FROM habits")
                         conn.execute("DELETE FROM expenses")
                         conn.execute("DELETE FROM categories")
+                        conn.execute("DELETE FROM screentime_logs")
                         for name, icon, color, budget in DEFAULT_CATEGORIES:
                             conn.execute(
                                 "INSERT INTO categories (name, icon, color, budget) VALUES (?, ?, ?, ?)",
@@ -357,12 +448,26 @@ class TrackerHandler(SimpleHTTPRequestHandler):
 
         with get_conn() as conn:
             if parsed.path == "/api/settings":
-                for key in ("currency", "monthly_budget", "theme"):
+                for key in ("currency", "monthly_budget", "screentime_goal_minutes", "theme"):
                     if key in body:
                         conn.execute(
                             "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
                             (key, str(body[key])),
                         )
+                self._send_json({"ok": True})
+                return
+
+            if len(parts) == 3 and parts[:2] == ["api", "screentime"]:
+                st_id = int(parts[2])
+                try:
+                    app_name, category, minutes, log_date, notes = parse_screentime_payload(body)
+                except (ValueError, TypeError) as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+                conn.execute(
+                    "UPDATE screentime_logs SET app_name = ?, category = ?, minutes = ?, date = ?, notes = ? WHERE id = ?",
+                    (app_name, category, minutes, log_date, notes, st_id),
+                )
                 self._send_json({"ok": True})
                 return
 
@@ -399,6 +504,10 @@ class TrackerHandler(SimpleHTTPRequestHandler):
                 return
             if len(parts) == 3 and parts[:2] == ["api", "habits"]:
                 conn.execute("DELETE FROM habits WHERE id = ?", (int(parts[2]),))
+                self._send_json({"ok": True})
+                return
+            if len(parts) == 3 and parts[:2] == ["api", "screentime"]:
+                conn.execute("DELETE FROM screentime_logs WHERE id = ?", (int(parts[2]),))
                 self._send_json({"ok": True})
                 return
             self._send_json({"error": "Endpoint not found"}, HTTPStatus.NOT_FOUND)

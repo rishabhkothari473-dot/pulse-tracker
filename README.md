@@ -1,12 +1,13 @@
-# Pulse — Expense & Study Streak Tracker
+# Pulse — Expenses, Habits & Screentime Tracker
 
-A local-first web app for logging daily expenses, managing category budgets, and tracking daily study & habit streaks with interactive charts and SQLite persistence.
+A local-first web app for logging daily expenses, managing category budgets, tracking study & habit streaks, and monitoring daily screentime with interactive charts and SQLite persistence.
 
 ## Features
 
-- **Overview Dashboard**: KPI summary cards, 14-day spending trend bar chart, monthly category donut chart, quick habit check-ins, and recent expenses.
+- **Overview Dashboard**: KPI cards for today's spend, monthly budget progress, active streaks, today's habits, and daily screentime; 14-day spending trend bar chart, monthly category donut chart, quick habit check-ins, and today's screentime breakdown.
 - **Expense Ledger & Budgets**: Log, edit, and delete daily expenses; filter by search query, category, and date range; create custom categories; monitor monthly category budgets; export transactions to CSV or full JSON backup.
 - **Habits & Study Streaks**: Track daily study goals and habits, calculate current and longest streaks, toggle any day in the 7-day strip, and inspect a 12-week consistency heatmap and 14-day completion rate chart.
+- **Digital Wellbeing & Screentime**: Log app and device usage with quick duration presets (`+15m`, `+30m`, `+1h`, `+2h`), compare daily screentime against a configurable limit, track productive vs. leisure balance, filter logs, and export screentime CSVs.
 - **SQLite Persistence**: Powered by Python's built-in `sqlite3` (`tracker.db` created automatically on first run with optional sample data).
 
 ## Getting Started
